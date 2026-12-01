@@ -15,7 +15,7 @@
 .pop-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 10px}
 .pop-tools input{max-width:275px}
 .pop-table{max-height:350px;overflow:auto;border:1px solid #c7d6df;border-radius:7px}
-.pop-table table{min-width:650px}
+.pop-table table{min-width:1000px}.pop-table td.name-col{min-width:220px}.pop-table td.alias-col{min-width:180px}.pop-table td input[type=text]{width:100%!important;text-align:left!important}.pop-table td.alias-col input{width:190px!important}
 .pop-table th{text-align:right}.pop-table th:first-child{text-align:left}
 .pop-table td:first-child{position:sticky;left:0;z-index:1;max-width:none}
 .pop-table td input{width:95px!important}
@@ -55,9 +55,9 @@ header h1{font-size:20px;letter-spacing:.06em}header .head-actions{display:flex;
 <div class="note">Changes recalculate automatically after you finish editing a cell. Use RECALCULATE to run the calculation again manually. Edits save automatically in this browser; use SAVE WORKING FILE for a portable backup. Browser changes do not sync across devices.</div>
 </section>
 <dialog id="popdialog" class="district-dialog" aria-labelledby="popTitle"><div class="dialog-top"><h2 id="popTitle">DISTRICT POPULATIONS</h2><button type="button" class="icon-button" id="closePop" aria-label="Close district settings">✕</button></div>
-<p class="help">Edit enrollment for all ensemble levels or add a new district. Each completed edit automatically recalculates the allocation. A blank population is treated as unavailable, not zero.</p>
+<p class="help">Edit district names, add DaCapo aliases (alternate names separated by commas), update populations, or add a district. Name and alias changes are saved in this browser. A blank population is unavailable, not zero.</p>
 <div class="pop-tools"><input id="popsearch" type="text" placeholder="Find a district…" aria-label="Find a district"><span class="right" id="popcount"></span></div><div class="add-district"><label for="newdistrict">NEW DISTRICT NAME</label><input type="text" id="newdistrict" placeholder="Enter district or school name"><button id="adddistrict" type="button">+ ADD DISTRICT</button></div>
-<div class="pop-table"><table><thead><tr><th>District</th><th>Elementary</th><th>Junior High</th><th>Senior High</th><th>K–12</th></tr></thead><tbody id="poprows"></tbody></table></div>
+<div class="pop-table"><table><thead><tr><th>DISTRICT NAME</th><th>DACAPO ALIASES</th><th>ELEMENTARY</th><th>JUNIOR HIGH</th><th>SENIOR HIGH</th><th>K–12</th></tr></thead><tbody id="poprows"></tbody></table></div>
 <p class="pop-note">Edits are automatically saved in this browser. The updated November 2026 enrollment figures are K–12 only; grade-level populations have not been updated.</p>
 </dialog>
 <div class="kpis"><div class="kpi"><span>Total nominations</span><strong id="noms">—</strong></div><div class="kpi"><span>Participating teachers</span><strong id="teacherTotal">—</strong></div><div class="kpi"><span>Minimum seats</span><strong id="minimumTotal">—</strong></div><div class="kpi"><span>Accepted</span><strong id="accepted">—</strong></div><div class="kpi"><span>Seats unfilled</span><strong id="unfilled">—</strong></div></div>
@@ -74,7 +74,26 @@ const fields=['k12','elementary','junior','senior'];
 let districts=structuredClone(ORIGINAL), teacherEvidence=true, dirty=false, ledger=[], lastResult=null;
 const $=id=>document.getElementById(id), fmt=v=>Number(v||0).toLocaleString('en-US');
 function norm(v){return String(v||'').toLowerCase().replace(/private school|city sd|csd|school/g,'').replace(/[^a-z0-9]/g,'')}
-function keyMap(){const m=new Map(districts.map(d=>[norm(d.name),d]));const roc=districts.find(d=>d.name==='Rochester City CSD');if(roc)m.set('rochester',roc);return m}
+function keyMap(){
+ const m=new Map();
+ for(const d of districts){
+  for(const label of [d.name,d.originalName,...(d.aliases||[])]){
+   if(!label)continue;
+   const k=norm(label);
+   if(k&&!m.has(k))m.set(k,d);
+  }
+ }
+ const roc=districts.find(d=>d.name==='Rochester City CSD'||d.originalName==='Rochester City CSD');
+ if(roc&&!m.has('rochester'))m.set('rochester',roc);
+ return m;
+}
+function checkDistrictName(value,current){
+ const key=norm(value);
+ if(!value.trim()||!key)return 'Enter a valid district name.';
+ if(districts.some(d=>d!==current&&[d.name,d.originalName,...(d.aliases||[])].some(v=>v&&norm(v)===key)))return 'That name is already assigned to another district or alias.';
+ return '';
+}
+
 function readInput(){return {capacity:Math.max(0,Math.floor(+$('capacity').value||0)),min:Math.max(0,Math.floor(+$('min').value||0)),basis:$('popmode').value,mode:$('minmode').value}}
 function dirtyNow(){dirty=true;lastResult=null;$('status').textContent='RECALCULATING…';$('status').style.color='#a06c13'}
 function render(){const body=$('rows');body.innerHTML='';const basis=$('popmode').value;$('pophead').textContent='Population ('+({elementary:'Elementary',junior:'JH',senior:'SH',k12:'K–12'}[basis])+')';
@@ -84,16 +103,33 @@ function render(){const body=$('rows');body.innerHTML='';const basis=$('popmode'
  renderKPIs();}
 function escapeHTML(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function renderPopulations(){
- const body=$('poprows');body.innerHTML='';const query=($('popsearch')?.value||'').trim().toLowerCase();let shown=0;
+ const body=$('poprows');body.innerHTML='';
+ const query=($('popsearch')?.value||'').trim().toLowerCase();let shown=0;
  districts.forEach((d,i)=>{
-  if(query&&!d.name.toLowerCase().includes(query))return;
-  shown++;
-  const tr=document.createElement('tr');tr.innerHTML='<td>'+escapeHTML(d.name)+'</td>'+['elementary','junior','senior','k12'].map(field=>'<td class="'+(d[field]==null?'missing':'')+'"><input type="number" min="0" data-i="'+i+'" data-field="'+field+'" aria-label="'+escapeHTML(d.name)+' '+field+' population" value="'+(d[field]??'')+'" placeholder="—"></td>').join('');body.appendChild(tr);
+  if(query&&![d.name,...(d.aliases||[])].some(v=>String(v).toLowerCase().includes(query)))return;
+  shown++;const tr=document.createElement('tr');
+  tr.innerHTML='<td class="name-col"><input type="text" data-i="'+i+'" data-field="name" aria-label="District name" value="'+escapeHTML(d.name)+'"></td>'+
+   '<td class="alias-col"><input type="text" data-i="'+i+'" data-field="aliases" aria-label="Alternate DaCapo district names" placeholder="Alternative name, second name" value="'+escapeHTML((d.aliases||[]).join(', '))+'"></td>'+
+   ['elementary','junior','senior','k12'].map(field=>'<td class="'+(d[field]==null?'missing':'')+'"><input type="number" min="0" data-i="'+i+'" data-field="'+field+'" aria-label="'+escapeHTML(d.name)+' '+field+' population" value="'+(d[field]??'')+'" placeholder="—"></td>').join('');
+  body.appendChild(tr);
  });
  $('popcount').textContent=shown+' of '+districts.length+' districts';
  body.querySelectorAll('input').forEach(input=>input.addEventListener('change',e=>{
-  const d=districts[+e.target.dataset.i],field=e.target.dataset.field;
-  d[field]=e.target.value===''?null:Math.max(0,Math.floor(+e.target.value||0));
+  const d=districts[+e.target.dataset.i],field=e.target.dataset.field,raw=e.target.value;
+  if(field==='name'){
+   const name=raw.trim(),err=checkDistrictName(name,d);
+   if(err){alert(err);renderPopulations();return;}
+   if(!d.originalName)d.originalName=d.name;
+   d.name=name;
+  }else if(field==='aliases'){
+   const aliases=[...new Set(raw.split(',').map(v=>v.trim()).filter(Boolean))].filter(x=>norm(x)!==norm(d.name));
+   for(const alias of aliases){
+    const err=checkDistrictName(alias,d);
+    if(err){alert('Invalid alias "'+alias+'": '+err);renderPopulations();return;}
+   }
+   d.aliases=aliases;
+  }else d[field]=raw===''?null:Math.max(0,Math.floor(+raw||0));
+  if(field==='name'||field==='aliases')districts.sort((a,b)=>a.name.localeCompare(b.name));
   dirtyNow();calculate();renderPopulations();
  }));
 }
@@ -267,7 +303,7 @@ function saveBrowser(){
 function loadBrowser(){
  try{const s=localStorage.getItem(STORAGE_KEY);if(!s)return;
   const d=JSON.parse(s);if(!Array.isArray(d.districts))return;
-  districts=d.districts;const names=new Set(districts.map(x=>x.name));
+  districts=d.districts;const names=new Set(districts.flatMap(x=>[x.name,x.originalName].filter(Boolean)));
   ORIGINAL.forEach(x=>{if(!names.has(x.name))districts.push(structuredClone(x))});
   districts.sort((a,b)=>a.name.localeCompare(b.name));
   importedFormat=CHORAL_FORMATS[d.importedFormat]?d.importedFormat:'elementary';
@@ -286,11 +322,11 @@ $('gear').addEventListener('click',()=>{$('popdialog').showModal();renderPopulat
 $('closePop').addEventListener('click',()=>$('popdialog').close());
 $('popdialog').addEventListener('click',e=>{if(e.target===$('popdialog'))$('popdialog').close()});
 function addDistrict(){const name=$('newdistrict').value.trim();if(!name){$('newdistrict').focus();return}
- if(districts.some(d=>norm(d.name)===norm(name))){alert('This district already appears in the matrix.');return}
- districts.push({name,k12:null,elementary:null,junior:null,senior:null,noms:0,teachers:0,teacherNoms:[]});
+ if(checkDistrictName(name,null)){alert(checkDistrictName(name,null));return}
+ districts.push({name,k12:null,elementary:null,junior:null,senior:null,noms:0,teachers:0,teacherNoms:[],aliases:[]});
  districts.sort((a,b)=>a.name.localeCompare(b.name));
  $('newdistrict').value='';$('popsearch').value='';dirtyNow();calculate();renderPopulations();
- const inputs=[...$('poprows').querySelectorAll('tr')];const found=inputs.find(tr=>tr.firstElementChild?.textContent===name);found?.scrollIntoView({block:'nearest'});
+ const inputs=[...$('poprows').querySelectorAll('tr')];const found=inputs.find(tr=>tr.querySelector('input[data-field="name"]')?.value===name);found?.scrollIntoView({block:'nearest'});
 }
 $('adddistrict').addEventListener('click',addDistrict);
 $('newdistrict').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addDistrict()}});
